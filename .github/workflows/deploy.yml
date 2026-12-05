@@ -1,0 +1,99 @@
+name: Проверка и деплой стенда
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ai-test-stand-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      app: ${{ steps.images.outputs.app }}
+      runner: ${{ steps.images.outputs.runner }}
+      verifier: ${{ steps.images.outputs.verifier }}
+      lock_sha: ${{ steps.images.outputs.lock_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.3"
+      - name: Контрольная проверка в Docker Compose
+        run: npm run smoke
+      - name: Повторная сверка контрольных измерений
+        run: npm run verify -- --control --exact-only
+      - name: Публикация проверенных образов
+        if: vars.AI_STAND_DEPLOY_ENABLED == 'true'
+        id: images
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for service in app runner verifier; do
+            tag="$repository-$service:$GITHUB_SHA"
+            docker tag "generation-stand-$service:1.0.0" "$tag"
+            push_output=$(docker push "$tag")
+            printf '%s\n' "$push_output"
+            digest=$(awk '$2 == "digest:" { print $3 }' <<<"$push_output")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s=%s-%s@%s\n' "$service" "$repository" "$service" "$digest" >> "$GITHUB_OUTPUT"
+          done
+          printf 'lock_sha=%s\n' "$(sha256sum package-lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Остановка контрольных контейнеров
+        if: always()
+        run: npm run down
+
+  deploy:
+    needs: publish
+    if: github.ref == 'refs/heads/main' && vars.AI_STAND_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Деплой проверенного коммита
+        env:
+          DEPLOY_KEY: ${{ secrets.AI_STAND_DEPLOY_KEY }}
+          GHCR_TOKEN: ${{ github.token }}
+          APP_IMAGE: ${{ needs.publish.outputs.app }}
+          RUNNER_IMAGE: ${{ needs.publish.outputs.runner }}
+          VERIFIER_IMAGE: ${{ needs.publish.outputs.verifier }}
+          LOCK_SHA: ${{ needs.publish.outputs.lock_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEPLOY_KEY" ]]; then
+            echo "::error::Добавь секрет AI_STAND_DEPLOY_KEY"
+            exit 1
+          fi
+          umask 077
+          ssh_key=$(mktemp)
+          trap 'rm -f -- "$ssh_key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$ssh_key"
+          unset DEPLOY_KEY
+          python3 -c 'import json, os; e = os.environ; print(json.dumps({"revision": e["GITHUB_SHA"], "actor": e["GITHUB_ACTOR"], "token": e["GHCR_TOKEN"], "lockSha256": e["LOCK_SHA"], "images": {name: e[name.upper() + "_IMAGE"] for name in ("app", "runner", "verifier")}}))' |
+            ssh -T -i "$ssh_key" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts \
+              ai-stand-deploy@178.72.129.202

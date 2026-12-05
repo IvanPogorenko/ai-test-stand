@@ -1,0 +1,2 @@
+deploy/server-release.py text eol=lf
+deploy/known_hosts text eol=lf

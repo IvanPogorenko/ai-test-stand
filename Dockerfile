@@ -19,6 +19,9 @@ FROM dependencies AS verifier-deps
 RUN npm ci --workspace verifier --omit=dev --no-audit --no-fund
 
 FROM ${NODE_IMAGE} AS app
+ARG NODE_IMAGE
+LABEL org.opencontainers.image.source="https://github.com/IvanPogorenko/ai-test-stand" \
+      org.opencontainers.image.base.name="${NODE_IMAGE}"
 WORKDIR /stand
 COPY --from=app-deps /stand/node_modules node_modules
 COPY app app
@@ -28,6 +31,9 @@ USER node
 CMD ["node", "app/server.js"]
 
 FROM ${NODE_IMAGE} AS runner
+ARG NODE_IMAGE
+LABEL org.opencontainers.image.source="https://github.com/IvanPogorenko/ai-test-stand" \
+      org.opencontainers.image.base.name="${NODE_IMAGE}"
 WORKDIR /stand
 COPY --from=runner-deps /stand/node_modules node_modules
 COPY runner runner
@@ -36,6 +42,9 @@ USER node
 CMD ["node", "runner/server.js"]
 
 FROM ${BROWSER_IMAGE} AS verifier
+ARG BROWSER_IMAGE
+LABEL org.opencontainers.image.source="https://github.com/IvanPogorenko/ai-test-stand" \
+      org.opencontainers.image.base.name="${BROWSER_IMAGE}"
 WORKDIR /stand
 COPY --from=dependencies /usr/local/bin/node /usr/local/bin/node
 COPY --from=verifier-deps /stand/node_modules node_modules

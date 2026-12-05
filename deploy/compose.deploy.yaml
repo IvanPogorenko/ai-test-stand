@@ -1,0 +1,28 @@
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  app:
+    image: ${STAND_APP_IMAGE:?Укажите digest образа app}
+    build: !reset null
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 384m
+    logging: *logging
+  runner:
+    image: ${STAND_RUNNER_IMAGE:?Укажите digest образа runner}
+    build: !reset null
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 384m
+    logging: *logging
+  verifier:
+    image: ${STAND_VERIFIER_IMAGE:?Укажите digest образа verifier}
+    build: !reset null
+    restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 1536m
+    logging: *logging
