@@ -43,17 +43,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          push_log=$(mktemp)
+          trap 'rm -f -- "$push_log"; docker logout ghcr.io >/dev/null' EXIT
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io >/dev/null' EXIT
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          declare -A package_suffix=([app]=app [runner]=build-runner [verifier]=verifier)
           for service in app runner verifier; do
-            tag="$repository-$service:$GITHUB_SHA"
+            image="$repository-${package_suffix[$service]}"
+            tag="$image:$GITHUB_SHA"
+            echo "Публикую $tag"
             docker tag "generation-stand-$service:1.0.0" "$tag"
-            push_output=$(docker push "$tag")
-            printf '%s\n' "$push_output"
-            digest=$(awk '$2 == "digest:" { print $3 }' <<<"$push_output")
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            printf '%s=%s-%s@%s\n' "$service" "$repository" "$service" "$digest" >> "$GITHUB_OUTPUT"
+            if ! docker push "$tag" | tee "$push_log"; then
+              echo "::error::Не удалось опубликовать $tag"
+              exit 1
+            fi
+            digest=$(awk '$2 == "digest:" { print $3 }' "$push_log")
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::GHCR не вернул digest для $tag"
+              exit 1
+            fi
+            printf '%s=%s@%s\n' "$service" "$image" "$digest" >> "$GITHUB_OUTPUT"
           done
           printf 'lock_sha=%s\n' "$(sha256sum package-lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Остановка контрольных контейнеров

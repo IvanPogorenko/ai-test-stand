@@ -17,7 +17,12 @@ import tomllib
 ROOT = Path("/srv/ai-test-stand")
 PROJECT = "ai-test-stand-production"
 REGISTRY = "ghcr.io/ivanpogorenko/ai-test-stand"
-SERVICES = ("app", "runner", "verifier")
+IMAGE_REPOSITORIES = {
+    "app": f"{REGISTRY}-app",
+    "runner": f"{REGISTRY}-build-runner",
+    "verifier": f"{REGISTRY}-verifier",
+}
+SERVICES = tuple(IMAGE_REPOSITORIES)
 ENVIRONMENT = ROOT / "results/environment.json"
 ACTIVE = ROOT / "release.env"
 GIB = 1024 ** 3
@@ -41,8 +46,8 @@ def read_release():
     images = release.get("images")
     if not isinstance(images, dict) or set(images) != set(SERVICES):
         raise ValueError("Ожидались digest трёх сервисов стенда")
-    for service in SERVICES:
-        pattern = re.escape(f"{REGISTRY}-{service}@sha256:") + r"[a-f0-9]{64}"
+    for service, repository in IMAGE_REPOSITORIES.items():
+        pattern = re.escape(f"{repository}@sha256:") + r"[a-f0-9]{64}"
         if not isinstance(images[service], str) or not re.fullmatch(pattern, images[service]):
             raise ValueError(f"Ожидался digest образа {service} этого репозитория")
     return release
