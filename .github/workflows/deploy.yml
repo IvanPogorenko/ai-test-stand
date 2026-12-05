@@ -5,25 +5,18 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: ai-test-stand-production
   cancel-in-progress: false
 
 jobs:
-  publish:
+  release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      app: ${{ steps.images.outputs.app }}
-      runner: ${{ steps.images.outputs.runner }}
-      verifier: ${{ steps.images.outputs.verifier }}
-      lock_sha: ${{ steps.images.outputs.lock_sha }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,60 +28,13 @@ jobs:
         run: npm run smoke
       - name: Повторная сверка контрольных измерений
         run: npm run verify -- --control --exact-only
-      - name: Публикация проверенных образов
+      - name: Упаковка проверенных образов
         if: vars.AI_STAND_DEPLOY_ENABLED == 'true'
-        id: images
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          push_log=$(mktemp)
-          trap 'rm -f -- "$push_log"; docker logout ghcr.io >/dev/null' EXIT
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
-          declare -A package_suffix=([app]=app [runner]=build-runner [verifier]=verifier)
-          for service in app runner verifier; do
-            image="$repository-${package_suffix[$service]}"
-            tag="$image:$GITHUB_SHA"
-            echo "Публикую $tag"
-            docker tag "generation-stand-$service:1.0.0" "$tag"
-            if ! docker push "$tag" | tee "$push_log"; then
-              echo "::error::Не удалось опубликовать $tag"
-              exit 1
-            fi
-            digest=$(awk '$2 == "digest:" { print $3 }' "$push_log")
-            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::GHCR не вернул digest для $tag"
-              exit 1
-            fi
-            printf '%s=%s@%s\n' "$service" "$image" "$digest" >> "$GITHUB_OUTPUT"
-          done
-          printf 'lock_sha=%s\n' "$(sha256sum package-lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Остановка контрольных контейнеров
-        if: always()
-        run: npm run down
-
-  deploy:
-    needs: publish
-    if: github.ref == 'refs/heads/main' && vars.AI_STAND_DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Деплой проверенного коммита
+        run: python3 deploy/create-release.py "$RUNNER_TEMP/ai-test-stand-release" "$GITHUB_SHA"
+      - name: Передача и выкладка релиза по SSH
+        if: vars.AI_STAND_DEPLOY_ENABLED == 'true'
         env:
           DEPLOY_KEY: ${{ secrets.AI_STAND_DEPLOY_KEY }}
-          GHCR_TOKEN: ${{ github.token }}
-          APP_IMAGE: ${{ needs.publish.outputs.app }}
-          RUNNER_IMAGE: ${{ needs.publish.outputs.runner }}
-          VERIFIER_IMAGE: ${{ needs.publish.outputs.verifier }}
-          LOCK_SHA: ${{ needs.publish.outputs.lock_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -101,8 +47,12 @@ jobs:
           trap 'rm -f -- "$ssh_key"' EXIT
           printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$ssh_key"
           unset DEPLOY_KEY
-          python3 -c 'import json, os; e = os.environ; print(json.dumps({"revision": e["GITHUB_SHA"], "actor": e["GITHUB_ACTOR"], "token": e["GHCR_TOKEN"], "lockSha256": e["LOCK_SHA"], "images": {name: e[name.upper() + "_IMAGE"] for name in ("app", "runner", "verifier")}}))' |
+          release_dir="$RUNNER_TEMP/ai-test-stand-release"
+          cat "$release_dir/header.json" "$release_dir/images.tar.gz" |
             ssh -T -i "$ssh_key" -o BatchMode=yes -o IdentitiesOnly=yes \
               -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts \
               ai-stand-deploy@178.72.129.202
+      - name: Остановка контрольных контейнеров
+        if: always()
+        run: npm run down

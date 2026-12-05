@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 import fcntl
+import hashlib
 import json
 import os
 import platform
@@ -11,51 +12,49 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 
 ROOT = Path("/srv/ai-test-stand")
 PROJECT = "ai-test-stand-production"
-REGISTRY = "ghcr.io/ivanpogorenko/ai-test-stand"
-IMAGE_REPOSITORIES = {
-    "app": f"{REGISTRY}-app",
-    "runner": f"{REGISTRY}-build-runner",
-    "verifier": f"{REGISTRY}-verifier",
-}
-SERVICES = tuple(IMAGE_REPOSITORIES)
+SERVICES = ("app", "runner", "verifier")
 ENVIRONMENT = ROOT / "results/environment.json"
 ACTIVE = ROOT / "release.env"
 GIB = 1024 ** 3
+MAX_ARCHIVE_BYTES = 3 * GIB
 
 
-def read_release():
-    raw = sys.stdin.buffer.read(8193)
-    if len(raw) > 8192:
-        raise ValueError("Слишком большой запрос на деплой")
+def read_release(source):
+    raw = source.readline(8193)
+    if len(raw) > 8192 or not raw.endswith(b"\n"):
+        raise ValueError("Ожидалась строка манифеста релиза до 8192 байт")
     release = json.loads(raw)
     if not isinstance(release, dict):
         raise ValueError("Ожидался JSON-объект релиза")
     for key, pattern in {
         "revision": r"[a-f0-9]{40}",
         "lockSha256": r"[a-f0-9]{64}",
-        "actor": r"[A-Za-z0-9_-]+(?:\[bot\])?",
-        "token": r"[A-Za-z0-9_-]{16,512}",
+        "archiveSha256": r"[a-f0-9]{64}",
     }.items():
-        if not re.fullmatch(pattern, release.get(key, "")):
+        if not isinstance(release.get(key), str) or not re.fullmatch(pattern, release[key]):
             raise ValueError(f"Недопустимое поле запроса {key}")
+    size = release.get("archiveBytes")
+    if type(size) is not int or not 0 < size <= MAX_ARCHIVE_BYTES:
+        raise ValueError("Ожидался архив образов размером до 3 ГиБ")
     images = release.get("images")
     if not isinstance(images, dict) or set(images) != set(SERVICES):
-        raise ValueError("Ожидались digest трёх сервисов стенда")
-    for service, repository in IMAGE_REPOSITORIES.items():
-        pattern = re.escape(f"{repository}@sha256:") + r"[a-f0-9]{64}"
-        if not isinstance(images[service], str) or not re.fullmatch(pattern, images[service]):
-            raise ValueError(f"Ожидался digest образа {service} этого репозитория")
+        raise ValueError("Ожидались теги трёх образов стенда")
+    for service, reference in images.items():
+        prefix = f"ai-test-stand-{service}:{release['revision']}-"
+        if not isinstance(reference, str) or not re.fullmatch(re.escape(prefix) + r"[a-f0-9]{64}", reference):
+            raise ValueError(f"Недопустимый тег образа {service}")
     return release
 
 
-def docker(args, env, *, capture=False, stdin=None, timeout=120):
+def docker(args, env, *, capture=False, timeout=120):
     result = subprocess.run(
-        ["docker", *args], cwd=ROOT, env=env, input=stdin, text=True,
+        ["docker", *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, text=True,
         stdout=subprocess.PIPE if capture else None,
         check=True, timeout=timeout,
     )
@@ -87,6 +86,70 @@ def check_idle():
         for path in ENVIRONMENT.parent.glob(pattern):
             if json.loads(path.read_text(encoding="utf-8")).get("status") in {"queued", "running"}:
                 raise RuntimeError("Стенд выполняет прогон. Повтори деплой после его завершения.")
+
+
+def receive_archive(source, release, archive):
+    remaining = release["archiveBytes"]
+    received = hashlib.sha256()
+    with archive.open("wb") as target:
+        while remaining:
+            chunk = source.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise ValueError("Передача архива образов прервалась")
+            target.write(chunk)
+            received.update(chunk)
+            remaining -= len(chunk)
+    if source.read(1) or received.hexdigest() != release["archiveSha256"]:
+        raise ValueError("Размер или SHA-256 полученного архива не совпадает с манифестом")
+
+
+def validate_archive(archive, references):
+    metadata = {}
+    with tarfile.open(archive, "r|gz") as package:
+        for entry in package:
+            name = entry.name.removeprefix("./")
+            if name not in {"manifest.json", "index.json", "repositories"}:
+                continue
+            if name in metadata or not entry.isfile() or entry.size > 128 * 1024:
+                raise ValueError(f"Недопустимые метаданные Docker-архива: {name}")
+            metadata[name] = json.load(package.extractfile(entry))
+    allowed = set(references)
+    entries = metadata.get("manifest.json")
+    if not isinstance(entries, list) or len(entries) != len(allowed):
+        raise ValueError("В архиве ожидались ровно три образа")
+    tags = [item.get("RepoTags") or [] for item in entries]
+    if any(len(values) != 1 for values in tags) or {
+        values[0].removeprefix("docker.io/library/") for values in tags
+    } != allowed:
+        raise ValueError("Теги образов в архиве отличаются от манифеста релиза")
+
+    for repository, versions in metadata.get("repositories", {}).items():
+        if any(f"{repository}:{tag}".removeprefix("docker.io/library/") not in allowed for tag in versions):
+            raise ValueError("Архив содержит посторонний репозиторий")
+
+    short_tags = {reference.split(":", 1)[1] for reference in allowed}
+    descriptors = metadata.get("index.json", {}).get("manifests", [])
+    for descriptor in descriptors:
+        annotations = descriptor.get("annotations", {})
+        name = annotations.get("io.containerd.image.name")
+        ref = annotations.get("org.opencontainers.image.ref.name")
+        if name is not None and name.removeprefix("docker.io/library/") not in allowed:
+            raise ValueError("Индекс архива содержит посторонний образ")
+        if ref is not None and ref.removeprefix("docker.io/library/") not in allowed | short_tags:
+            raise ValueError("Индекс архива содержит посторонний тег")
+
+
+def install_images(source, release, temp, env):
+    if shutil.disk_usage(temp).free < release["archiveBytes"] + GIB:
+        raise RuntimeError("На томе стенда недостаточно места для временного архива")
+    archive = temp / "images.tar.gz"
+    print("Принимаю архив проверенных образов", flush=True)
+    receive_archive(source, release, archive)
+    validate_archive(archive, release["images"].values())
+    docker(["image", "load", "--input", str(archive)], env, timeout=900)
+    archive.unlink()
+    for reference in release["images"].values():
+        docker(["image", "inspect", reference], env, capture=True)
 
 
 def capture_environment(release, env_file, env):
@@ -139,20 +202,17 @@ def write_environment(content):
         metadata.unlink(missing_ok=True)
 
 
-def rollout(release, temp):
-    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin",
-           "HOME": "/root", "DOCKER_CONFIG": str(temp / "docker")}
+def rollout(source, release, temp):
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin", "HOME": "/root"}
+    check_disk(env)
+    check_idle()
+    install_images(source, release, temp, env)
+    check_idle()
+
     candidate = temp / "release.env"
     candidate.write_text("".join(
         f"STAND_{service.upper()}_IMAGE={release['images'][service]}\n" for service in SERVICES
     ), encoding="ascii")
-    check_disk(env)
-    check_idle()
-    token = release.pop("token")
-    docker(["login", "ghcr.io", "-u", release["actor"], "--password-stdin"], env, stdin=token + "\n")
-    del token
-    compose(candidate, ["pull"], env, timeout=900)
-    check_idle()
 
     previous_environment = ENVIRONMENT.read_bytes() if ENVIRONMENT.is_file() else None
     installed_environment = False
@@ -184,11 +244,12 @@ def rollout(release, temp):
 def main():
     if os.geteuid() != 0 or len(sys.argv) != 1:
         raise RuntimeError("Ожидается запуск установленной команды через sudo без аргументов")
-    release = read_release()
+    source = sys.stdin.buffer
+    release = read_release(source)
     with (ROOT / ".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with tempfile.TemporaryDirectory(prefix=".release-", dir=ROOT) as temp:
-            rollout(release, Path(temp))
+            rollout(source, release, Path(temp))
 
 
 if __name__ == "__main__":
