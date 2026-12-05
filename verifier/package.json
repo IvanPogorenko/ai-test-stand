@@ -1,0 +1,14 @@
+{
+  "name": "stand-verifier",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "d3": "7.9.0",
+    "eslint": "9.39.1",
+    "htmlhint": "1.9.2",
+    "lighthouse": "13.0.1",
+    "playwright": "1.56.1",
+    "stylelint": "16.26.1",
+    "stylelint-config-standard": "39.0.1"
+  }
+}

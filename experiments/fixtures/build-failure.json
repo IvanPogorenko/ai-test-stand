@@ -1,0 +1,7 @@
+{
+  "name": "Контрольный сбой сборки",
+  "files": [
+    { "path": "index.html", "content": "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><title>Контрольный сбой</title></head><body><script type=\"module\" src=\"/main.js\"></script></body></html>\n" },
+    { "path": "main.js", "content": "import './missing.js';\n" }
+  ]
+}

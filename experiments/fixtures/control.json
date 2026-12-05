@@ -1,0 +1,8 @@
+{
+  "name": "Контрольное приложение",
+  "files": [
+    { "path": "index.html", "content": "<!doctype html>\n<html lang=\"ru\">\n<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Контрольный стенд</title><link rel=\"stylesheet\" href=\"/style.css\"></head>\n<body><main><h1>Контрольный стенд</h1><p>Страница готова.</p></main><script type=\"module\" src=\"/main.js\"></script></body>\n</html>\n" },
+    { "path": "style.css", "content": "body {\n  color: #222;\n  background: #fff;\n  font-family: sans-serif;\n}\n" },
+    { "path": "main.js", "content": "console.error('STAND_KNOWN_CONSOLE_ERROR');\n" }
+  ]
+}

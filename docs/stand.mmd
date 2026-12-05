@@ -1,0 +1,10 @@
+flowchart TD
+    USER["Пользователь"] --> APP["Express · оркестратор и интерфейс"]
+    APP -->|"Запрос с ключом пользователя"| API["Selectel Token Factory"]
+    API -->|"Сырые данные и код"| APP
+    APP --> RESULTS["Файловое хранилище · задания, артефакты и журнал"]
+    RESULTS --> RUNNER["Runner · Vite и статика с отдельным origin"]
+    RUNNER -->|"HTTP-предпросмотр"| USER
+    RUNNER -->|"HTTP в изолированной сети"| VERIFIER["Verifier · Chromium, Lighthouse и линтеры"]
+    VERIFIER --> RESULTS
+    RESULTS --> ANALYSIS["Node.js · анализ и независимая проверка"]

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Стенд оценки генерации</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/ui.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div><p class="brand">Экспериментальный стенд</p><h1>Оценка генерации веб-приложений</h1></div>
+    <a href="#runs">История прогонов ↓</a>
+  </header>
+  <main>
+    <section class="workspace" aria-label="Запуск генерации">
+      <form id="generation">
+        <h2>Новый прогон</h2>
+        <div class="credentials">
+          <label>ID модели <input name="model" placeholder="ID из каталога Token Factory" required maxlength="200"></label>
+          <label>API-ключ <input name="key" type="password" placeholder="Ключ Token Factory" autocomplete="off" required maxlength="500"></label>
+        </div>
+        <label>Задание <select name="task"><option value="">Свой промпт</option></select></label>
+        <label>Промпт <textarea name="prompt" rows="4" maxlength="20000" required></textarea></label>
+        <label>Обязательные требования <textarea name="requirements" rows="4" placeholder="Один пункт на строку" required></textarea></label>
+        <details><summary>Параметры модели</summary>
+          <label>Параметры в JSON <textarea name="parameters" rows="3" placeholder='{"temperature":0.2}'></textarea></label>
+        </details>
+        <div class="actions"><button type="submit">Запустить прогон</button><button type="button" class="secondary" id="experiment">Запустить серию</button></div>
+        <p id="action-status" class="status" role="status"></p>
+      </form>
+      <aside id="runs">
+        <div class="section-head"><h2>Прогоны</h2><button class="ghost" type="button" id="refresh">Обновить</button></div>
+        <div id="run-list" aria-live="polite"></div>
+      </aside>
+    </section>
+    <section id="detail" class="detail" hidden></section>
+  </main>
+  <template id="preview">
+    <div class="section-head"><h3>Предпросмотр</h3><a target="_blank" rel="noopener noreferrer">Открыть отдельно ↗</a></div>
+    <div class="sizes" aria-label="Размер предпросмотра"></div>
+    <div class="preview-shell"><iframe title="Сгенерированное приложение" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe></div>
+  </template>
+</body>
+</html>

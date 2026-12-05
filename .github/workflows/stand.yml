@@ -1,0 +1,21 @@
+name: Проверка экспериментального стенда
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.3"
+      - run: npm run smoke
+      - run: npm run verify -- --control --exact-only
+      - if: always()
+        run: npm run down

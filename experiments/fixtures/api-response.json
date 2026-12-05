@@ -1,0 +1,6 @@
+{
+  "id": "local-control",
+  "model": "local-control",
+  "choices": [{ "message": { "role": "assistant", "content": "{\"files\":[{\"path\":\"index.html\",\"content\":\"<!doctype html><title>API fixture</title>\"}]}" }, "finish_reason": "stop" }],
+  "usage": { "prompt_tokens": 23, "completion_tokens": 17, "total_tokens": 40 }
+}

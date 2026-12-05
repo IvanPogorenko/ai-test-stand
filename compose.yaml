@@ -1,0 +1,68 @@
+name: generation-stand
+x-runtime: &runtime
+  init: true
+  user: "${STAND_UID:-1000}:${STAND_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777,size=768m
+  volumes:
+    - ./results:/stand/results
+  environment:
+    RESULTS_DIR: /stand/results
+    HOME: /tmp
+    LISTEN_HOST: 0.0.0.0
+
+services:
+  app:
+    <<: *runtime
+    image: generation-stand-app:1.0.0
+    build: { context: ., target: app }
+    environment:
+      RESULTS_DIR: /stand/results
+      HOME: /tmp
+      LISTEN_HOST: 0.0.0.0
+      PREVIEW_ORIGIN: "http://localhost:${PREVIEW_PORT:-4173}"
+    ports: ["127.0.0.1:${STAND_PORT:-8080}:8080"]
+    networks: [api]
+    cpus: 1.0
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  runner:
+    <<: *runtime
+    image: generation-stand-runner:1.0.0
+    build: { context: ., target: runner }
+    networks: [evaluation, preview]
+    ports: ["127.0.0.1:${PREVIEW_PORT:-4173}:4173"]
+    cpus: 1.0
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  verifier:
+    <<: *runtime
+    image: generation-stand-verifier:1.0.0
+    build: { context: ., target: verifier }
+    networks: [evaluation]
+    cpus: 2.0
+    mem_limit: 2304m
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD", "node", "-e", "const f=require('fs');try{process.exit(Date.now()-f.statSync('/tmp/verifier-heartbeat').mtimeMs<15000?0:1)}catch{process.exit(1)}"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+networks:
+  api: {}
+  evaluation: { internal: true }
+  preview: {}
